@@ -9,6 +9,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { FlickeringGrid } from "@/components/magicui/flickering-grid";
 import Neko from "@/components/neko";
+import Snow from "@/components/snow";
 
 const geist = Geist({
   subsets: ["latin"],
@@ -88,6 +89,7 @@ export default function RootLayout({
             </div>
             <Navbar />
             <Neko />
+            <Snow />
           </TooltipProvider>
         </ThemeProvider>
       </body>

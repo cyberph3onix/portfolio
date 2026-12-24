@@ -2,7 +2,14 @@
 
 import { useEffect } from "react";
 
-type NekoInstance = {
+export type NekoInstance = {
+  element: HTMLElement;
+  spriteImages: string[];
+  x: number;
+  y: number;
+  state: number;
+  setState: (state: number) => void;
+  processOriginalTick: () => void;
   start: () => void;
   stop: () => void;
   destroy: () => void;
@@ -35,6 +42,7 @@ export default function Neko() {
               }
             : {}),
         });
+        window.neko = neko;
       }
     };
 
@@ -54,7 +62,9 @@ export default function Neko() {
     }
 
     return () => {
+      neko?.stop();
       neko?.destroy();
+      window.neko = undefined;
       neko = undefined;
     };
   }, []);

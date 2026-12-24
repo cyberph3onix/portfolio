@@ -234,3 +234,12 @@
   }
 
 }
+
+/* While it snows, the light theme gets a pale winter sky so white snow shows up. */
+html[data-snow]:not(.dark) {
+  --background: oklch(0.905 0.032 245);
+  --card: oklch(0.925 0.026 245);
+  --muted: oklch(0.88 0.03 245);
+  --muted-foreground: oklch(0.44 0.03 250);
+  --border: oklch(0.82 0.035 245);
+}
