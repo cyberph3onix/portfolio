@@ -1,8 +1,8 @@
 """Draws public/cat.png, the sprite sheet used by src/components/neko.tsx.
 
 Run: uv run --with pillow --with numpy python scripts/make-cat-sprites.py
-One row per animation, 68x48 px cells, cat facing right. The sleeping pose is
-scripts/cat-reference.png itself, and every other pose reuses its head.
+One row per animation, 57x36 px cells, cat facing right. The sleeping pose is
+scripts/cat-reference.png scaled down, and the front-facing poses reuse its head.
 """
 import math
 from pathlib import Path
@@ -11,7 +11,10 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 HERE = Path(__file__).parent
-W, H, GROUND = 68, 48, 45
+COLS = 12
+K = .75  # poses are laid out on a 76x48 grid, then drawn at this scale
+W, H, GROUND = 57, 36, 45
+SHRINK = .62  # reference art to sprite size
 TAU = math.tau
 OUT, PINK = (10, 9, 9), (222, 106, 100)
 FUR = [(35, 32, 33), (31, 29, 30), (38, 35, 35), (44, 39, 37), (33, 30, 32), (28, 26, 28)]
@@ -67,7 +70,52 @@ def make_head(eyes):
     return h[:, ::-1]
 
 
-HEADS = {k: make_head(k) for k in ("open", "shut", "back")}
+def shrink(a, k=SHRINK):
+    """Area-average down, then harden the edge so it is still pixel art."""
+    im = Image.fromarray(a).convert("RGBa")
+    im = im.resize((round(im.width * k), round(im.height * k)), Image.Resampling.HAMMING).convert("RGBA")
+    a = np.asarray(im).copy()
+    a[..., 3] = np.where(a[..., 3] > 120, 255, 0)
+    solid = np.pad(a[..., 3] > 0, 1)
+    inner = solid[:-2, 1:-1] & solid[2:, 1:-1] & solid[1:-1, :-2] & solid[1:-1, 2:]
+    a[(a[..., 3] > 0) & ~inner] = (*OUT, 255)
+    return a
+
+
+HEADS = {k: shrink(make_head(k)) for k in ("open", "shut", "back")}
+
+# Side-on head for walking and running: cats look where they are going.
+PROFILE = """
+..oo...oo....
+.offo.offo...
+.ofpfoofpfo..
+.offfffffffo.
+offffffffoeo.
+offffffffoewo
+offffffffwwwn
+offfffwwwwwwo
+.offfwwwwwwo.
+..offtwwwoo..
+...oooooo....
+""".split()
+
+
+def make_profile():
+    key = dict(o=OUT, p=PINK, w=CREAM, t=TAN, n=PINK, e=(196, 208, 92))
+    a = np.zeros((len(PROFILE), len(PROFILE[0]), 4), np.uint8)
+    for y, row in enumerate(PROFILE):
+        for x, k in enumerate(row):
+            if k != ".":
+                a[y, x] = (*key.get(k, FUR[NOISE[y, x // 2] % 6]), 255)
+    return a
+
+
+HEADS["side"] = make_profile()
+# Eyes turn to mush when averaged down, so redraw them.
+for ex, ey in ((2, 8), (8, 9)):
+    for y, row in enumerate(("oooo", "epoe", "epoe")):
+        for x, k in enumerate(row):
+            HEADS["open"][ey + y, ex + x] = (*dict(o=OUT, p=OUT, e=(196, 208, 92))[k], 255)
 
 
 class Cell:
@@ -90,25 +138,29 @@ class Cell:
             self.a[w, :3] = CREAM
             self.a[w & ~below, :3] = TAN
 
-    def limb(self, pts, r, r2, colours=FUR, sock=None, outline=True):
+    def limb(self, pts, r, r2=None, colours=FUR, sock=None, outline=True):
         """Tapered polyline; `sock` is the fraction from which it is white."""
         mask, white = np.zeros((H, W), bool), np.zeros((H, W), bool)
+        pts = [(x * K, y * K) for x, y in pts]
         n = len(pts) - 1
+        radii = r if isinstance(r, list) else [r + (r2 - r) * i / n for i in range(n + 1)]
+        radii = [max(.75, q * K) for q in radii]
         for i, ((ax, ay), (bx, by)) in enumerate(zip(pts, pts[1:])):
             L = (bx - ax) ** 2 + (by - ay) ** 2 or 1e-6
             t = np.clip(((XX - ax) * (bx - ax) + (YY - ay) * (by - ay)) / L, 0, 1)
             d = np.hypot(XX - ax - t * (bx - ax), YY - ay - t * (by - ay))
-            hit = d <= r + (r2 - r) * (i + t) / n
+            hit = d <= radii[i] + (radii[i + 1] - radii[i]) * t
             mask |= hit
             if sock is not None:
                 white |= hit & ((i + t) / n >= sock)
-        mask[GROUND + 1:] = False
+        mask[round((GROUND - 1) * K) + 1:] = False
         self.fill(mask, colours, white if sock is not None else None, outline)
         return mask
 
     def patch(self, pts, r):
         """White marking on fur that is already painted."""
         mask = np.zeros((H, W), bool)
+        pts, r = [(x * K, y * K) for x, y in pts], r * K
         for (ax, ay), (bx, by) in zip(pts, pts[1:]):
             L = (bx - ax) ** 2 + (by - ay) ** 2 or 1e-6
             t = np.clip(((XX - ax) * (bx - ax) + (YY - ay) * (by - ay)) / L, 0, 1)
@@ -122,24 +174,27 @@ class Cell:
             if 0 <= y + j < H and 0 <= x + i < W:
                 self.a[y + j, x + i] = im[j, i]
 
-    def head(self, x, y, kind="open"):
-        self.paste(HEADS[kind], x, y)
+    def head(self, cx, chin, kind="open"):
+        im = HEADS[kind]
+        self.paste(im, cx * K - im.shape[1] / 2, chin * K - im.shape[0])
 
 
 def hind(c, hip, foot, far=False, lift=0):
     """Cats walk on their toes: knee points forward, hock points back."""
     fx, fy = foot
-    hock = (fx - 2.6 - lift * .25, fy - 4.6 + lift * .1)
-    knee = ((hip[0] + hock[0]) / 2 + 3, (hip[1] + hock[1]) / 2)
-    c.limb([hip, knee, hock, foot, (fx + 1.6, fy)], 4 if not far else 3.2, 1.2, FAR if far else FUR, .52)
+    hock = (fx - 2.8 - lift * .3, fy - 5 + lift * .1)
+    knee = ((hip[0] + hock[0]) / 2 + 3.2, (hip[1] + hock[1]) / 2 + .4)
+    c.limb([hip, knee, hock, foot, (fx + 1.4, fy)], [3, 2.2, 1.2, 1, 1] if far else [3.8, 2.6, 1.3, 1.1, 1.1],
+           colours=FAR if far else FUR, sock=.62)
 
 
 def fore(c, sh, foot, far=False, lift=0):
     """Elbow points back, and the wrist folds as the paw lifts."""
     fx, fy = foot
-    wrist = (fx + lift * .3, fy - 3)
-    elbow = ((sh[0] + wrist[0]) / 2 - 1.6, (sh[1] + wrist[1]) / 2)
-    c.limb([sh, elbow, wrist, foot, (fx + 1.6, fy)], 2.9 if not far else 2.4, 1.3, FAR if far else FUR, .4)
+    wrist = (fx + lift * .4, fy - 3)
+    elbow = ((sh[0] + wrist[0]) / 2 - 1.8, (sh[1] + wrist[1]) / 2)
+    c.limb([sh, elbow, wrist, foot, (fx + 1.4, fy)], [2.4, 1.6, 1.1, 1, 1] if far else [3, 2, 1.2, 1.1, 1.1],
+           colours=FAR if far else FUR, sock=.5)
 
 
 def step(t, duty, reach, height):
@@ -151,53 +206,100 @@ def step(t, duty, reach, height):
     return -reach * math.cos(math.pi * s), height * math.sin(math.pi * s)
 
 
+def tail(c, base, angles, length=3.6):
+    """Chain of short segments; angles in degrees, 0 is straight back."""
+    pts = [base]
+    for a in angles:
+        x, y = pts[-1]
+        pts.append((x - length * math.cos(math.radians(a)), y - length * math.sin(math.radians(a))))
+    c.limb(pts, 1.7, 1.2)
+
+
 def walk(t):
     c = Cell()
-    bob = .6 * math.sin(2 * TAU * t)
+    bob = .5 * math.sin(2 * TAU * t)
     foot = GROUND - 1
-    hip, sh = (18, 33 + bob), (35, 33 - bob)
+    hip, sh = (23, 29.5 + bob), (43, 29.5 - bob)
     # Lateral sequence, a quarter cycle apart: hind, fore, other hind, other fore.
-    p = {k: step(t - o, .64, 5, 3.6) for k, o in dict(nh=0, nf=.25, fh=.5, ff=.75).items()}
+    p = {k: step(t - o, .64, 5.5, 3.4) for k, o in dict(nh=0, nf=.25, fh=.5, ff=.75).items()}
     at = lambda base, q: (base + q[0], foot - q[1])
-    hind(c, hip, at(18.5, p["fh"]), True, p["fh"][1])
-    fore(c, sh, at(36.5, p["ff"]), True, p["ff"][1])
+    hind(c, hip, at(23.5, p["fh"]), True, p["fh"][1])
+    fore(c, sh, at(44, p["ff"]), True, p["ff"][1])
     s = math.sin(TAU * t)
-    c.limb([(14, 30), (9, 28), (6, 23), (6 + s, 17), (8.5 + s * 1.6, 13)], 1.9, 1.5)
-    c.limb([(18, 31.5 + bob), (27, 32), (36, 31 - bob)], 5.6, 5.4)
-    c.patch([(24, 38), (34, 38), (41, 34)], 2.4)
-    hind(c, hip, at(18.5, p["nh"]), False, p["nh"][1])
-    fore(c, sh, at(36.5, p["nf"]), False, p["nf"][1])
-    c.head(33, 9 + (math.sin(2 * TAU * t) > .3))
+    tail(c, (20, 27.5 + bob), [10, 25, 55, 80 + 6 * s, 100 + 12 * s, 120 + 16 * s])
+    # Shoulder blades rise and fall as each foreleg takes the weight.
+    c.limb([hip, (33, 30), sh, (49, 24.5)], [4.6, 4.3, 4.9, 3.4])
+    c.patch([(29, 35), (40, 35), (48, 31)], 1.7)
+    hind(c, hip, at(23.5, p["nh"]), False, p["nh"][1])
+    fore(c, sh, at(44, p["nf"]), False, p["nf"][1])
+    c.head(52.5, 27.5 + .7 * math.sin(2 * TAU * t - .6), "side")
     return c
+
+
+def keyed(values, t):
+    """Smooth looping interpolation (Catmull-Rom) through evenly spaced keys."""
+    n = len(values)
+    i, f = int(t % 1 * n), t % 1 * n % 1
+    a, b, c, d = (values[(i + k) % n] for k in (-1, 0, 1, 2))
+    return b + .5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))
+
+
+# One gallop stride in eight keys. Joint angles are degrees from straight down,
+# positive forwards. 0 hind feet land, 2 push off, 3 full stretch in the air,
+# 4 forefeet land, 6 push off, 7 gathered in the air with the legs crossed.
+HIND = [[70, 50, -5, -35, -15, 30, 75, 85],          # thigh
+        [5, -45, -50, -65, -80, -75, -45, -10],      # shin
+        [35, 5, -35, -75, -100, -60, -10, 35]]       # hock to paw
+FORE = [[-40, -15, 20, 40, 20, -20, -45, -50],       # upper arm
+        [30, 70, 85, 75, 45, 5, -30, -30],           # forearm
+        [-60, -20, 40, 60, 40, 0, -35, -100]]        # wrist to paw
+HIP_HEIGHT = [16, 17, 18, 19, 19.5, 20, 19.5, 18]
+SHOULDER_HEIGHT = [19, 20, 20, 18.5, 15.5, 17.5, 16, 18]
+LENGTH = [17, 21, 25, 27, 26, 22, 18, 16]            # hip to shoulder
+ARCH = [4, 1.5, -.5, -1.5, -1, 1.5, 4.5, 5.5]        # how far the back humps
 
 
 def gallop(t):
     c = Cell()
-    # +1 gathered (back arched, legs crossed under), -1 fully stretched.
-    g = math.cos(TAU * (t - .86))
-    air = max(0, math.cos(2 * TAU * (t - .86)))
     foot = GROUND - 1
-    y = 32.5 - air * 2.4
-    hip, sh = (21 + 2.6 * g, y + .5 + .8 * g), (39 - 1.6 * g, y + .3 - .4 * g)
-    p = {k: step(t - o, .27, 10, 6) for k, o in dict(nh=0, fh=.07, ff=.42, nf=.51).items()}
-    at = lambda base, q: (base + q[0], foot - q[1] - (air * 2 if q[1] else 0))
-    hind(c, hip, at(hip[0] + 1, p["fh"]), True, p["fh"][1])
-    fore(c, sh, at(sh[0] + 1, p["ff"]), True, p["ff"][1])
-    w = math.sin(TAU * (t - .2))
-    hx, hy = hip[0] - 3, hip[1] - 3
-    c.limb([(hx, hy), (hx - 5, hy - 1 + w), (hx - 9, hy - 2 + w * 2.2), (hx - 12, hy - 4 + w * 3)], 1.9, 1.5)
-    c.limb([(hip[0], hip[1] - 1), ((hip[0] + sh[0]) / 2, y - 2.6 * g), (sh[0], sh[1] - 1)], 5.2, 5.2)
-    c.patch([(hip[0] + 6, y + 6 - 1.5 * g), (sh[0], y + 5.4), (sh[0] + 6, y + 1)], 2.2)
-    hind(c, hip, at(hip[0] + 1, p["nh"]), False, p["nh"][1])
-    fore(c, sh, at(sh[0] + 1, p["nf"]), False, p["nf"][1])
-    c.head(sh[0] - 1, sh[1] - 23)
+    length = keyed(LENGTH, t)
+    hip = (35 - length / 2, foot - keyed(HIP_HEIGHT, t))
+    sh = (35 + length / 2, foot - keyed(SHOULDER_HEIGHT, t))
+
+    def leg(root, table, bones, u, far, radii, sock):
+        pts = [root]
+        for angles, bone in zip(table, bones):
+            a = math.radians(keyed(angles, u))
+            pts.append((pts[-1][0] + bone * math.sin(a), min(foot, pts[-1][1] + bone * math.cos(a))))
+        toe = math.radians(min(90, keyed(table[2], u) + 60))
+        pts.append((pts[-1][0] + 1.5 * math.sin(toe), min(foot, pts[-1][1] + 1.5 * math.cos(toe))))
+        c.limb(pts, [q * (.8 if far else 1) for q in radii], colours=FAR if far else FUR, sock=sock)
+
+    back, front = (8, 8, 6), (6, 8, 4)
+    thick, thin = [4, 2.7, 1.4, 1.2, 1.2], [3.1, 2.1, 1.3, 1.2, 1.2]
+    leg(hip, HIND, back, t - .07, True, thick, .62)
+    leg(sh, FORE, front, t + .09, True, thin, .55)
+    # The tail streams behind and whips opposite to the spine.
+    lash = math.cos(TAU * (t - .8))
+    tail(c, (hip[0] - 2.5, hip[1] - 2.5), [8 + 14 * lash, 6 + 8 * lash, 4 - 4 * lash, 8 - 14 * lash, 14 - 20 * lash])
+    arch = keyed(ARCH, t)
+    mid = lambda k: (hip[0] + (sh[0] - hip[0]) * k, hip[1] + (sh[1] - hip[1]) * k)
+    a, b = mid(.33), mid(.68)
+    # Head stays nearly level while the body rises and falls beneath it.
+    face = (sh[0] + 9.5, foot - 21.5 - .35 * (keyed(SHOULDER_HEIGHT, t) - 18))
+    c.limb([hip, (a[0], a[1] - arch), (b[0], b[1] - arch * .8), sh, (sh[0] + 5, face[1] + 1)],
+           [4.5, 3.9, 4.3, 4.7, 3.4])
+    c.patch([(b[0] - 2, b[1] + 5 - arch * .8), (sh[0], sh[1] + 4.6), (sh[0] + 5, sh[1] - .5)], 1.6)
+    leg(hip, HIND, back, t, False, thick, .62)
+    leg(sh, FORE, front, t, False, thin, .55)
+    c.head(face[0], face[1] + 5.5, "side")
     return c
 
 
-def sitting(tail):
+def sitting(flick):
     c = Cell()
     f = GROUND - 1
-    tip = [(9, f - .6), (7.5, f - 3), (8, f - 6)][tail]
+    tip = [(9, f - .6), (7.5, f - 3), (8, f - 6)][flick]
     c.limb([(20, f - 1), (13, f - .6), tip], 1.9, 1.5)
     c.limb([(24, 37), (28, 31), (34, 25)], 7.4, 5.2)
     c.limb([(37.5, 29), (38.4, 37), (38.4, f), (40, f)], 2.6, 1.4, FAR, .45)
@@ -209,12 +311,12 @@ def haunch(c, f):
     c.limb([(26, f - .4), (32, f - .2)], 1.6, 1.5, FUR, 0)
 
 
-def sit(tail=0, kind="open"):
-    c, f = sitting(tail)
+def sit(flick=0, kind="open"):
+    c, f = sitting(flick)
     c.patch([(38, 25), (36, 32)], 3)
     haunch(c, f)
     c.limb([(34, 29), (34.4, 37), (34.4, f), (36, f)], 2.8, 1.5, FUR, .4)
-    c.head(25, 3, kind)
+    c.head(37, 25, kind)
     return c
 
 
@@ -224,10 +326,10 @@ def groom(i):
     dip = [0, 1, 2, 1][i]
     c.patch([(38, 25), (36, 32)], 3)
     haunch(c, f)
-    c.head(25, 4 + dip, "shut")
-    c.limb([(36, 33), (41, 34.5), (42.4, 28.6)], 2.4, 1.9, FUR, .45)
+    c.head(37, 25 + dip, "shut")
+    c.limb([(36, 33), (41.5, 33), (41.4, 25.6)], 2.3, 1.7, FUR, .45)
     if dip:
-        c.a[26 + dip, 38:40] = (*PINK, 255)
+        c.a[round((23 + dip) * K), 28:30] = (*PINK, 255)
     return c
 
 
@@ -241,7 +343,7 @@ def stretch():
     c.limb([(18, 29), (26, 33), (35, 38)], 5.6, 4.6)
     hind(c, (18, 31), (19, f), False)
     c.limb([(35, 40), (44, f), (59, f)], 2.6, 1.5, FUR, .35)
-    c.head(31, 17, "shut")
+    c.head(44, 40, "shut")
     return c
 
 
@@ -252,36 +354,36 @@ def vertical(i, back):
     side = 1 if i < 4 else -1
     f, m, w = GROUND - 1 - up, 33, math.sin(TAU * i / 8) * 3
     if back:
-        c.head(m - 12, 9 - up, "back")
+        c.head(m, 31 - up, "back")
         for s in (-1, 1):
             c.limb([(m + s * 5, 36 - up), (m + s * 5, f - (3.4 if s == side else 0))], 3, 1.8, FUR, .62)
         c.limb([(m, 32 - up), (m, 37 - up)], 6.4, 7)
         c.limb([(m, 35 - up), (m + w * .5, 27 - up), (m + w, 19 - up), (m + w * 1.6, 13 - up)], 1.8, 1.5)
     else:
-        c.limb([(m, 34 - up), (m + 9 + w * .5, 26 - up), (m + 13 + w, 16 - up), (m + 12 + w * 1.5, 10 - up)], 1.8, 1.4)
+        c.limb([(m, 34 - up), (m + 7 + w * .5, 26 - up), (m + 9 + w, 17 - up), (m + 8 + w * 1.5, 11 - up)], 1.8, 1.4)
         for s in (-1, 1):
             c.limb([(m + s * 6, 38 - up), (m + s * 6.2, f)], 2.6, 1.7, FAR, .5)
         c.limb([(m, 31 - up), (m, 36 - up)], 6, 6.2)
         c.patch([(m, 33 - up), (m, 38 - up)], 3)
         for s in (-1, 1):
             c.limb([(m + s * 3, 36 - up), (m + s * 3, f - (4.4 if s == side else 0))], 2.2, 1.8, FUR, .4)
-        c.head(m - 12, 11 - up)
+        c.head(m, 33 - up)
     return c
 
 
 def sleep(breath):
     c = Cell()
-    im = REF[:, ::-1].copy()
+    im = shrink(REF[:, ::-1])
     if breath:  # The back rises a pixel; the head and paws stay put.
         im = np.pad(im, ((1, 0), (0, 0), (0, 0)))
-        im[:14, :27] = im[1:15, :27].copy()
-    c.paste(im, 8, GROUND + 1 - 32 - breath)
+        im[:8, :17] = im[1:9, :17].copy()
+    c.paste(im, 12, round((GROUND - 1) * K) + 2 - im.shape[0])
     return c
 
 
 ROWS = [
-    [walk(i / 8) for i in range(8)],
-    [gallop(i / 8) for i in range(8)],
+    [walk(i / COLS) for i in range(COLS)],
+    [gallop(i / COLS) for i in range(COLS)],
     [vertical(i, False) for i in range(8)],
     [vertical(i, True) for i in range(8)],
     [sit(0), sit(1), sit(2), sit(0, "shut")] + [groom(i) for i in range(4)],
@@ -289,7 +391,7 @@ ROWS = [
 ]
 
 if __name__ == "__main__":
-    sheet = Image.new("RGBA", (W * 8, H * len(ROWS)))
+    sheet = Image.new("RGBA", (W * COLS, H * len(ROWS)))
     for r, row in enumerate(ROWS):
         for i, cell in enumerate(row):
             sheet.paste(Image.fromarray(cell.a), (i * W, r * H))

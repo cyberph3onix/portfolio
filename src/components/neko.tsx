@@ -8,15 +8,16 @@ import { useEffect, useRef } from "react";
  * sprite frames advance with distance covered so the paws don't skate.
  */
 
-const CELL_W = 68;
-const CELL_H = 48;
+const CELL_W = 57;
+const CELL_H = 36;
+const COLUMNS = 12;
 const SIZE = 1.15; // rough size; snapped below so art pixels stay crisp
 
-const RUN_SPEED = 340; // px per second
-const WALK_SPEED = 66;
-const START_DISTANCE = 115;
-const STOP_DISTANCE = 72;
-const RUN_DISTANCE = 230; // further than this and it gallops
+const RUN_SPEED = 300; // px per second
+const WALK_SPEED = 48;
+const START_DISTANCE = 95;
+const STOP_DISTANCE = 56;
+const RUN_DISTANCE = 190; // further than this and it gallops
 
 // Seconds without any mouse, touch, scroll or keyboard activity.
 const GROOM_AFTER = 4;
@@ -54,7 +55,7 @@ export default function Neko() {
         node.style.width = `${width}px`;
         node.style.height = `${height}px`;
       }
-      cat.style.backgroundSize = `${width * 8}px ${height * 6}px`;
+      cat.style.backgroundSize = `${width * COLUMNS}px ${height * 6}px`;
     };
     measure();
 
@@ -169,18 +170,18 @@ export default function Neko() {
         else if (steep < 1.6) view = "side";
         if (Math.abs(vx) > 12) flip = vx < 0;
 
-        const galloping = speed > 130;
+        const galloping = speed > 95;
         // Cycles per second, from how much ground one stride covers.
         const rate =
           view !== "side"
             ? clamp(speed / 130, 0.9, 2.6)
             : galloping
-              ? clamp(speed / (74 * scale), 2.1, 3.6)
-              : clamp(speed / (15.6 * scale), 0.8, 3.6);
+              ? clamp(speed / (84 * scale), 1.9, 3.4)
+              : clamp(speed / (12.9 * scale), 0.8, 3.4);
         cycle = (cycle + rate * dt) % 1;
         const row =
           view === "side" ? (galloping ? ROW.run : ROW.walk) : ROW[view];
-        show(row, Math.floor(cycle * 8));
+        show(row, Math.floor(cycle * (view === "side" ? COLUMNS : 8)));
       } else {
         view = "side";
         if (quiet > SLEEP_AFTER) asleep = true;
@@ -239,8 +240,8 @@ export default function Neko() {
         <svg
           key={i}
           className="neko-z"
-          width={10}
-          height={10}
+          width={8}
+          height={8}
           viewBox="0 0 5 5"
           shapeRendering="crispEdges"
           style={{ animationDelay: `${i * 0.8}s` }}

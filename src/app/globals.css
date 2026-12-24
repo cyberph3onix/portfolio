@@ -243,12 +243,12 @@
 /* Pixel z's that drift up from the cat while it sleeps. */
 .neko-z {
   position: absolute;
-  top: 22%;
-  left: 80%;
+  top: 24%;
+  left: 76%;
   opacity: 0;
 }
 .neko[data-flip="true"] .neko-z {
-  left: 8%;
+  left: 10%;
   --drift: -1;
 }
 .neko[data-asleep="true"] .neko-z {
@@ -265,6 +265,6 @@
   }
   100% {
     opacity: 0;
-    transform: translate(calc(var(--drift, 1) * 26px), -46px) scale(1.5);
+    transform: translate(calc(var(--drift, 1) * 20px), -36px) scale(1.5);
   }
 }
