@@ -11,9 +11,9 @@ export const DATA = {
   locationLink: "https://www.google.com/maps/place/kolkata",
   tagline: "AI, Systems & Web3 Builder",
   description:
-    "Computer Science student building AI, systems and Web3 products. 5x hackathon winner, researching post-quantum security at ISI Kolkata.",
+    "Computer Science student building AI, systems and Web3 products. 5x hackathon winner, research intern at ISI Kolkata.",
   summary:
-    "I'm a Computer Science and Engineering student at the [Institute of Engineering & Management, Kolkata](https://iem.edu.in/). I work across AI, systems and Web3: from hybrid RAG pipelines and voice assistants to zero-knowledge credentials and non-custodial smart wallets on Stellar. Right now I'm a research intern at the Indian Statistical Institute, working on making 5G authentication quantum-safe for constrained IoT devices. Outside research, I'm a Stellar Ambassador and the Tech Lead at GDG IEM. I've won five hackathons and I'm always looking for something new to build.",
+    "I'm a Computer Science and Engineering student at the [Institute of Engineering & Management, Kolkata](https://iem.edu.in/). I work across AI, systems and Web3: from hybrid RAG pipelines and voice assistants to zero-knowledge credentials and non-custodial smart wallets on Stellar. Right now I'm a research intern at the Indian Statistical Institute, contributing to ongoing research work. Outside research, I'm a Stellar Ambassador and the Tech Lead at GDG IEM. I've won five hackathons and I'm always looking for something new to build.",
   avatarUrl: "/me.png",
   skills: [
     {
@@ -106,7 +106,7 @@ export const DATA = {
     {
       company: "Indian Statistical Institute (ISI), Kolkata",
       location: "Kolkata",
-      title: "Research Intern, Post-Quantum 5G Authentication",
+      title: "Research Intern",
       logoUrl: "/logos/isi-kolkata.webp",
       start: "2026",
       end: "Present",
