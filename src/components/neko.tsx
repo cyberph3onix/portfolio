@@ -3,36 +3,29 @@
 import { useEffect, useRef } from "react";
 
 /**
- * The cat from the social card, chasing the cursor.
- *
- * Everything is one continuous rig: `run` blends from 0 (curled up, legs
- * tucked) to 1 (galloping), so there are no frame swaps between poses.
+ * Pixel cat that chases the cursor. Sprites come from public/cat.png, drawn by
+ * scripts/make-cat-sprites.py. The position moves every frame, while the
+ * sprite frames advance with distance covered so the paws don't skate.
  */
 
-const HEAD =
-  "M-222 30C-226-40-214-120-192-186Q-184-208-164-196C-134-178-104-154-80-128Q0-152 80-128C104-154 134-178 164-196Q184-208 192-186C214-120 226-40 222 30C216 150 110 210 0 210C-110 210-216 150-222 30Z";
-const EYE = "M-142 8C-128-44-62-48-42 14C-62 54-122 52-142 8Z";
+const CELL_W = 68;
+const CELL_H = 48;
+const SIZE = 1.15; // rough size; snapped below so art pixels stay crisp
 
-const WIDTH = 78;
-const HEIGHT = 60;
-const MAX_SPEED = 460; // px per second
-const START_DISTANCE = 125;
-const STOP_DISTANCE = 84;
-const SLEEP_AFTER = 7; // seconds
+const RUN_SPEED = 340; // px per second
+const WALK_SPEED = 66;
+const START_DISTANCE = 115;
+const STOP_DISTANCE = 72;
+const RUN_DISTANCE = 230; // further than this and it gallops
 
-const FUR = "#08080d";
-const FAR_FUR = "#1b1c29";
+// Seconds without any mouse, touch, scroll or keyboard activity.
+const GROOM_AFTER = 4;
+const GROOM_FOR = 3.4;
+const SLEEP_AFTER = 10;
+const STRETCH_FOR = 0.6;
 
-// Far legs are drawn first so the near ones overlap them.
-// `trot` and `gallop` are where each leg sits in the stride, from 0 to 1.
-const LEGS = [
-  { hip: 40, trot: 0.5, gallop: 0.12, far: true },
-  { hip: 77, trot: 0, gallop: 0.62, far: true },
-  { hip: 34, trot: 0, gallop: 0, far: false },
-  { hip: 71, trot: 0.5, gallop: 0.5, far: false },
-];
+const ROW = { walk: 0, run: 1, front: 2, back: 3, sit: 4, rest: 5 };
 
-const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp = (v: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, v));
 /** Frame-rate independent easing factor. */
@@ -40,202 +33,193 @@ const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
 
 export default function Neko() {
   const root = useRef<HTMLDivElement>(null);
-  const flip = useRef<SVGGElement>(null);
-  const body = useRef<SVGEllipseElement>(null);
-  const tail = useRef<SVGPathElement>(null);
-  const head = useRef<SVGGElement>(null);
-  const eyes = useRef<SVGGElement>(null);
-  const pupils = useRef<SVGGElement>(null);
-  const zzz = useRef<SVGGElement>(null);
-  const legs = useRef<(SVGPathElement | null)[]>([]);
+  const sprite = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    const el = root.current!;
+    const cat = sprite.current!;
     const coarse = window.matchMedia("(pointer: coarse)").matches;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
 
+    // Every art pixel must cover a whole number of screen pixels.
+    let scale = 1;
+    let width = CELL_W;
+    let height = CELL_H;
+    const measure = () => {
+      const px = window.devicePixelRatio || 1;
+      scale = Math.max(1, Math.round(SIZE * px)) / px;
+      width = CELL_W * scale;
+      height = CELL_H * scale;
+      for (const node of [el, cat]) {
+        node.style.width = `${width}px`;
+        node.style.height = `${height}px`;
+      }
+      cat.style.backgroundSize = `${width * 8}px ${height * 6}px`;
+    };
+    measure();
+
     // Phones have no cursor: park above the dock until a finger moves.
     let x = coarse ? window.innerWidth - 56 : 64;
-    let y = coarse ? window.innerHeight - 120 : window.innerHeight - 64;
+    let y = window.innerHeight - (coarse ? 120 : 64);
     let vx = 0;
     let vy = 0;
     let targetX = x;
     let targetY = y;
     let chasing = false;
-    let run = 0;
-    let facing = coarse ? -1 : 1;
-    let direction = facing;
-    let tilt = 0;
-    let stride = 0;
-    let idle = 0;
-    let sleep = 0;
+    let running = false;
+    let view: "side" | "front" | "back" = "side";
+    let flip = coarse;
+    let cycle = 0;
     let time = 0;
+    let quiet = 0;
+    let asleep = false;
+    let stretching = 0;
     let nextBlink = 2;
     let last = performance.now();
     let frame = 0;
 
+    const show = (row: number, column: number) => {
+      const px = window.devicePixelRatio || 1;
+      const snap = (v: number) => Math.round(v * px) / px;
+      el.style.transform = `translate3d(${snap(x - width / 2)}px, ${snap(y - height / 2)}px, 0)`;
+      cat.style.backgroundPosition = `${-column * width}px ${-row * height}px`;
+      cat.style.transform = flip ? "scaleX(-1)" : "";
+      el.dataset.flip = String(flip);
+      el.dataset.asleep = String(asleep);
+    };
+
+    const onActivity = () => {
+      quiet = 0;
+    };
     const onPointer = (e: PointerEvent) => {
-      if (reduced.matches) return;
+      quiet = 0;
       targetX = e.clientX;
       targetY = e.clientY;
     };
 
-    const draw = () => {
-      const speed = Math.hypot(vx, vy);
-      const pace = clamp(speed / MAX_SPEED, 0, 1);
-      const cycle = stride * Math.PI * 2;
-      const breath = Math.sin(time * mix(2.4, 1.5, sleep)) * (1 - run);
-      const bob = Math.sin(cycle * mix(2, 1, pace)) * 2.6 * run;
-      const bodyY = mix(75, 60, run) + bob;
-      const pitch = Math.cos(cycle) * 5 * run * pace;
-
-      root.current!.style.transform = `translate3d(${x - WIDTH / 2}px, ${y - HEIGHT / 2}px, 0)`;
-      // Never let the turn collapse to a paper-thin sliver.
-      const turn = Math.sign(facing || 1) * Math.max(0.25, Math.abs(facing));
-      flip.current!.setAttribute(
-        "transform",
-        `translate(65 60) scale(${turn} 1) rotate(${tilt}) translate(-65 -60)`
-      );
-
-      body.current!.setAttribute("cy", String(bodyY));
-      body.current!.setAttribute("rx", String(mix(30, 32, run)));
-      body.current!.setAttribute("ry", String(mix(17, 14, run) + breath * 0.7));
-      body.current!.setAttribute("transform", `rotate(${pitch} 55 ${bodyY})`);
-
-      LEGS.forEach((leg, i) => {
-        const phase = (stride + mix(leg.trot, leg.gallop, pace)) * Math.PI * 2;
-        const reach = mix(9, 19, pace) * run;
-        const hipY = bodyY + mix(8, 5, run);
-        const footX = leg.hip + Math.cos(phase) * reach + (1 - run) * 4;
-        const footY = 90 - Math.max(0, Math.sin(phase)) * 11 * run;
-        const bend = (leg.hip < 60 ? -1 : 1) * 5 * run;
-        const kneeX = (leg.hip + footX) / 2 + bend;
-        const kneeY = (hipY + footY) / 2;
-        legs.current[i]?.setAttribute(
-          "d",
-          `M${leg.hip} ${hipY}Q${kneeX} ${kneeY} ${footX} ${footY}l3 0`
-        );
-      });
-
-      // Tail trails out while running and curls around the body at rest.
-      const sway = Math.sin(time * mix(1.6, 7, run)) * mix(4, 6, run);
-      const tailY = bodyY - 2;
-      tail.current!.setAttribute(
-        "d",
-        `M30 ${tailY}C${mix(12, 16, run)} ${tailY + mix(8, -2, run)} ${mix(4, 6, run)} ${mix(74, 48, run) + sway} ${mix(12, -6, run) + sway * 0.4} ${mix(52, 34, run) - sway}`
-      );
-
-      const nod = Math.sin(cycle * mix(2, 1, pace) - 0.7) * 1.8 * run;
-      const headY = mix(60, 45, run) + nod + sleep * 9 + breath * 0.5;
-      head.current!.setAttribute(
-        "transform",
-        `translate(${mix(84, 92, run)} ${headY}) rotate(${-tilt * 0.5 + sleep * 8}) scale(0.112)`
-      );
-
-      const lookX = clamp((targetX - x) / 160, -1, 1) * Math.sign(turn);
-      const lookY = clamp((targetY - y) / 160, -1, 1);
-      pupils.current!.setAttribute(
-        "transform",
-        `translate(${lookX * 20} ${lookY * 14})`
-      );
-      const blink = clamp(Math.abs(time - nextBlink) / 0.09, 0.06, 1);
-      const open = Math.min(blink, mix(1, 0.07, sleep));
-      eyes.current!.setAttribute(
-        "transform",
-        `translate(0 ${8 * (1 - open)}) scale(1 ${open})`
-      );
-
-      const drift = (time * 0.45) % 1;
-      zzz.current!.setAttribute(
-        "transform",
-        // Undo the mirror so the letter reads correctly either way round.
-        `translate(${108 + drift * 8} ${34 - drift * 20}) scale(${Math.sign(turn)} 1)`
-      );
-      zzz.current!.setAttribute(
-        "opacity",
-        String(sleep * Math.sin(drift * Math.PI))
-      );
-    };
-
-    const tick = (now: number) => {
-      const dt = Math.min((now - last) / 1000, 0.05);
-      last = now;
-      time += dt;
-
-      const dx = targetX - x;
-      const dy = targetY - y;
-      const distance = Math.hypot(dx, dy);
-      // Separate start and stop distances so it doesn't twitch at the edge.
-      if (distance > START_DISTANCE) chasing = true;
-      else if (distance < STOP_DISTANCE) chasing = false;
-
-      let wantX = 0;
-      let wantY = 0;
-      if (chasing) {
-        const want = clamp((distance - STOP_DISTANCE + 14) * 3.4, 0, MAX_SPEED);
-        wantX = (dx / distance) * want;
-        wantY = (dy / distance) * want;
-      }
-      const steer = ease(chasing ? 5.5 : 9, dt);
-      vx += (wantX - vx) * steer;
-      vy += (wantY - vy) * steer;
-      x += vx * dt;
-      y += vy * dt;
-
-      // Stay off anything marked data-neko-avoid, such as the embedded resume.
-      for (const el of document.querySelectorAll("[data-neko-avoid]")) {
-        const box = el.getBoundingClientRect();
+    /** Keep off anything marked data-neko-avoid, such as the embedded resume. */
+    const avoid = (dt: number) => {
+      for (const node of document.querySelectorAll("[data-neko-avoid]")) {
+        const box = node.getBoundingClientRect();
         if (!box.width || !box.height) continue;
-        const left = box.left - WIDTH / 2;
-        const right = box.right + WIDTH / 2;
-        const top = box.top - HEIGHT / 2;
-        const bottom = box.bottom + HEIGHT / 2;
+        const left = box.left - width / 2;
+        const right = box.right + width / 2;
+        const top = box.top - height / 2;
+        const bottom = box.bottom + height / 2;
         if (x <= left || x >= right || y <= top || y >= bottom) continue;
-        const exits = [
-          { dx: left - x, dy: 0, fits: left > WIDTH / 2 },
-          { dx: right - x, dy: 0, fits: right < window.innerWidth - WIDTH / 2 },
-          { dx: 0, dy: top - y, fits: top > HEIGHT / 2 },
-          { dx: 0, dy: bottom - y, fits: bottom < window.innerHeight - HEIGHT / 2 },
+        const exit = [
+          { dx: left - x, dy: 0, fits: left > width / 2 },
+          { dx: right - x, dy: 0, fits: right < window.innerWidth - width / 2 },
+          { dx: 0, dy: top - y, fits: top > height / 2 },
+          { dx: 0, dy: bottom - y, fits: bottom < window.innerHeight - height / 2 },
         ]
-          .filter((exit) => exit.fits)
-          .sort((a, b) => Math.abs(a.dx + a.dy) - Math.abs(b.dx + b.dy));
-        const exit = exits[0];
+          .filter((option) => option.fits)
+          .sort((a, b) => Math.abs(a.dx + a.dy) - Math.abs(b.dx + b.dy))[0];
         if (!exit) continue;
         x += exit.dx * ease(16, dt);
         y += exit.dy * ease(16, dt);
         if (exit.dx) vx = 0;
         else vy = 0;
       }
+    };
+
+    const tick = (now: number) => {
+      const dt = Math.min((now - last) / 1000, 0.05);
+      last = now;
+      time += dt;
+      quiet += dt;
+      stretching = Math.max(0, stretching - dt);
+
+      // Any activity wakes it, and it has a stretch before setting off.
+      if (asleep && quiet < 0.2) {
+        asleep = false;
+        stretching = STRETCH_FOR;
+      }
+
+      const dx = targetX - x;
+      const dy = targetY - y;
+      const distance = Math.hypot(dx, dy);
+      if (distance > START_DISTANCE && !asleep) chasing = true;
+      else if (distance < STOP_DISTANCE) chasing = false;
+      if (!chasing) running = false;
+      else if (distance > RUN_DISTANCE) running = true;
+
+      let want = 0;
+      if (chasing && !stretching) {
+        const left = distance - STOP_DISTANCE + 8;
+        want = running
+          ? clamp(left * 3, WALK_SPEED, RUN_SPEED)
+          : clamp(left * 5, 0, WALK_SPEED);
+      }
+      const steer = ease(want ? 5.5 : 10, dt);
+      vx += ((dx / (distance || 1)) * want - vx) * steer;
+      vy += ((dy / (distance || 1)) * want - vy) * steer;
+      x += vx * dt;
+      y += vy * dt;
+      avoid(dt);
 
       const speed = Math.hypot(vx, vy);
-      run += (clamp(speed / 110, 0, 1) - run) * ease(10, dt);
-      stride += dt * run * (1.3 + (speed / MAX_SPEED) * 1.9);
+      if (stretching) {
+        show(ROW.rest, 2);
+      } else if (speed > 14) {
+        // Turn towards or away from the viewer on steep paths. The gap between
+        // the two ratios stops it flickering between views on a diagonal.
+        const steep = Math.abs(vy) / (Math.abs(vx) + 1);
+        if (steep > 2.4) view = vy > 0 ? "front" : "back";
+        else if (steep < 1.6) view = "side";
+        if (Math.abs(vx) > 12) flip = vx < 0;
 
-      if (chasing && Math.abs(dx) > 24) direction = Math.sign(dx);
-      facing += (direction - facing) * ease(13, dt);
-      const slope =
-        speed > 30
-          ? (Math.atan2(vy, Math.max(Math.abs(vx), 60)) * 180) / Math.PI
-          : 0;
-      tilt += (clamp(slope, -24, 24) * run - tilt) * ease(8, dt);
+        const galloping = speed > 130;
+        // Cycles per second, from how much ground one stride covers.
+        const rate =
+          view !== "side"
+            ? clamp(speed / 130, 0.9, 2.6)
+            : galloping
+              ? clamp(speed / (74 * scale), 2.1, 3.6)
+              : clamp(speed / (15.6 * scale), 0.8, 3.6);
+        cycle = (cycle + rate * dt) % 1;
+        const row =
+          view === "side" ? (galloping ? ROW.run : ROW.walk) : ROW[view];
+        show(row, Math.floor(cycle * 8));
+      } else {
+        view = "side";
+        if (quiet > SLEEP_AFTER) asleep = true;
+        if (time > nextBlink + 0.14) nextBlink = time + 1.8 + Math.random() * 3;
 
-      idle = speed > 12 ? 0 : idle + dt;
-      sleep += ((idle > SLEEP_AFTER ? 1 : 0) - sleep) * ease(idle ? 2 : 14, dt);
-      if (time > nextBlink + 0.2) nextBlink = time + 2 + Math.random() * 3.5;
-
-      draw();
+        if (asleep) {
+          show(ROW.rest, Math.sin(time * 2) > 0 ? 1 : 0);
+        } else if (quiet > GROOM_AFTER && quiet < GROOM_AFTER + GROOM_FOR) {
+          show(ROW.sit, 4 + (Math.floor(time * 7) % 4));
+        } else if (time > nextBlink) {
+          show(ROW.sit, 3);
+        } else {
+          // Flick the tail now and then rather than constantly.
+          const flick = time % 3;
+          show(ROW.sit, flick < 0.6 ? [1, 2, 1, 0][Math.floor(flick / 0.15)] : 0);
+        }
+      }
       frame = requestAnimationFrame(tick);
     };
 
-    draw();
-    root.current!.style.opacity = "1";
-    window.addEventListener("pointermove", onPointer, { passive: true });
-    window.addEventListener("pointerdown", onPointer, { passive: true });
-    if (!reduced.matches) frame = requestAnimationFrame(tick);
+    show(ROW.sit, 0);
+    el.style.opacity = "1";
+    if (reduced.matches) return;
+
+    const options = { passive: true };
+    window.addEventListener("resize", measure, options);
+    window.addEventListener("pointermove", onPointer, options);
+    window.addEventListener("pointerdown", onPointer, options);
+    window.addEventListener("scroll", onActivity, options);
+    window.addEventListener("keydown", onActivity, options);
+    frame = requestAnimationFrame(tick);
 
     return () => {
       cancelAnimationFrame(frame);
+      window.removeEventListener("resize", measure);
       window.removeEventListener("pointermove", onPointer);
       window.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("scroll", onActivity);
+      window.removeEventListener("keydown", onActivity);
     };
   }, []);
 
@@ -244,73 +228,29 @@ export default function Neko() {
       ref={root}
       aria-hidden="true"
       data-neko
-      className="pointer-events-none fixed left-0 top-0 z-[60] opacity-0 will-change-transform"
-      style={{ width: WIDTH, height: HEIGHT }}
+      className="neko pointer-events-none fixed left-0 top-0 z-[60] opacity-0 will-change-transform"
     >
-      <svg
-        width={WIDTH}
-        height={HEIGHT}
-        viewBox="0 0 130 100"
-        overflow="visible"
-        style={{
-          filter:
-            "drop-shadow(0 0 0.6px #dfe5ff) drop-shadow(0 0 4px rgb(127 146 255 / 0.65))",
-        }}
-      >
-        <g ref={flip} strokeLinecap="round" strokeLinejoin="round">
-          {LEGS.map((leg, i) =>
-            leg.far ? (
-              <path
-                key={i}
-                ref={(el) => {
-                  legs.current[i] = el;
-                }}
-                fill="none"
-                stroke={FAR_FUR}
-                strokeWidth={8}
-              />
-            ) : null
-          )}
-          <path ref={tail} fill="none" stroke={FUR} strokeWidth={7} />
-          <ellipse ref={body} cx={55} fill={FUR} />
-          {LEGS.map((leg, i) =>
-            leg.far ? null : (
-              <path
-                key={i}
-                ref={(el) => {
-                  legs.current[i] = el;
-                }}
-                fill="none"
-                stroke={FUR}
-                strokeWidth={8.5}
-              />
-            )
-          )}
-          <g ref={head}>
-            <path d={HEAD} fill={FUR} stroke="#aebcff" strokeWidth={9} />
-            <g ref={eyes}>
-              <path d={EYE} fill="#d5dcff" />
-              <path d={EYE} fill="#d5dcff" transform="scale(-1 1)" />
-              <g ref={pupils} fill="#05060c">
-                <ellipse cx={-90} cy={4} rx={13} ry={32} />
-                <ellipse cx={90} cy={4} rx={13} ry={32} />
-              </g>
-            </g>
-            <path d="M-20 76Q0 66 20 76Q12 98 0 100Q-12 98-20 76Z" fill="#8d99d8" />
-            <path
-              d="M-150 90L-300 76M-148 116L-292 134M150 90L300 76M148 116L292 134"
-              stroke="#aebcff"
-              strokeWidth={8}
-              opacity={0.7}
-            />
-          </g>
-          <g ref={zzz} opacity={0}>
-            <text fontSize={18} fontWeight={700} fill="#8d99d8">
-              z
-            </text>
-          </g>
-        </g>
-      </svg>
+      <div
+        ref={sprite}
+        className="neko-sprite"
+        style={{ backgroundImage: "url(/cat.png)", imageRendering: "pixelated" }}
+      />
+      {[0, 1, 2, 3].map((i) => (
+        <svg
+          key={i}
+          className="neko-z"
+          width={10}
+          height={10}
+          viewBox="0 0 5 5"
+          shapeRendering="crispEdges"
+          style={{ animationDelay: `${i * 0.8}s` }}
+        >
+          <path
+            d="M0 0H5V1H4V2H3V3H2V4H5V5H0V4H1V3H2V2H3V1H0Z"
+            fill="#8b8b99"
+          />
+        </svg>
+      ))}
     </div>
   );
 }

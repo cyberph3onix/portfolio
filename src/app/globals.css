@@ -234,3 +234,37 @@
   }
 
 }
+
+/* The cat's outline is black, so give it a faint rim on the dark theme. */
+.dark .neko-sprite {
+  filter: drop-shadow(0 0 1px rgb(205 210 230 / 0.75));
+}
+
+/* Pixel z's that drift up from the cat while it sleeps. */
+.neko-z {
+  position: absolute;
+  top: 22%;
+  left: 80%;
+  opacity: 0;
+}
+.neko[data-flip="true"] .neko-z {
+  left: 8%;
+  --drift: -1;
+}
+.neko[data-asleep="true"] .neko-z {
+  animation: neko-z 3.2s linear infinite;
+}
+@keyframes neko-z {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.6);
+  }
+  15%,
+  65% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(var(--drift, 1) * 26px), -46px) scale(1.5);
+  }
+}
